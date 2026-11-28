@@ -47,6 +47,11 @@ def tool_python():
     return shutil.which(p) if ok else None
 
 
+def tool_js_debug():
+    server = Path.home() / '.local/share/rhun-js-debug/js-debug/src/dapDebugServer.js'
+    return server.parent.parent if server.exists() and shutil.which('node') else None
+
+
 def tool_lldb():
     if sys.platform == 'darwin':
         r = subprocess.run(['xcrun', '-f', 'lldb-dap'], capture_output=True, text=True)
@@ -83,6 +88,9 @@ class Real(unittest.TestCase):
         (self.proj / '.rhun').mkdir(parents=True)
         (self.work / 'config/rhun').mkdir(parents=True)
         (self.work / 'config/rhun/config').write_text(CONFIG, encoding='utf-8')
+        # rhun takes its PATH from a login shell in this HOME: the one running the tests, after
+        # macOS's path_helper (which puts /etc/paths.d's folders, an old Go among them, first)
+        (self.work / '.zprofile').write_text('export PATH="%s"\n' % os.environ.get('PATH', ''), encoding='utf-8')
         self.env = dict(os.environ, HOME=str(self.work), XDG_CONFIG_HOME=str(self.work / 'config'),
                         XDG_STATE_HOME=str(self.work / 'state'), XDG_DATA_HOME=str(self.work / 'data'))
 
@@ -183,6 +191,25 @@ class Real(unittest.TestCase):
         self.assertTrue(self.field(s[0], 'at').endswith('hello.c:3'), out)
         self.assertIn('  a = 1 : int', out)
         self.assertEqual(self.field(s[1], 'exit'), '3', out)
+
+
+    @unittest.skipUnless(tool_js_debug(), 'needs node and js-debug in ~/.local/share/rhun-js-debug (Debug: Install js-debug)')
+    def test_node_program(self):
+        # type = node becomes js-debug's pwa-node, whose child session runs the program
+        share = self.work / '.local/share/rhun-js-debug'
+        share.mkdir(parents=True)
+        (share / 'js-debug').symlink_to(tool_js_debug())
+        (self.proj / 'add.js').write_text('function add(a, b) {\n    const s = a + b;\n    return s;\n}\n'
+                                          'console.log(add(1, 2));\nprocess.exitCode = 3;\n')
+        (self.proj / '.rhun/launch.ini').write_text((ROOT / 'debug/node.ini').read_text())
+        out = self.run_rhun(['add.js'], ['wait 300', 'bp %s 3' % (self.proj / 'add.js'), 'debug-start Current file',
+                                         'wait 1500', 'dialog yes', 'wait-debug paused 60000', 'wait 500', 'print-debug', 'print-vars',
+                                         'bp-clear', 'debug-continue', 'wait-debug ended 30000', 'wait 300',
+                                         'print-debug', 'print-console'])
+        s = [l for l in self.sessions(out) if 'state=paused' in l]
+        self.assertTrue(s and self.field(s[0], 'at').endswith('add.js:3'), out)
+        self.assertTrue(any(l.strip().startswith('s = 3') for l in out), out)
+        self.assertTrue(any('3' == l.split(' ', 1)[-1].strip() for l in out if l.startswith('stdout')), out)
 
 
 if __name__ == '__main__':

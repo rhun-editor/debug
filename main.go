@@ -1,5 +1,6 @@
-// The Debug extension for rhun: it declares Delve, debugpy and lldb-dap as debuggers (extension.ini)
-// and prepares Go and Python launches before rhun starts the adapter (feature debug, debug-resolve).
+// The Debug extension for rhun: it declares Delve, debugpy, js-debug and lldb-dap as debuggers
+// (extension.ini) and prepares Go, Python and Node launches before rhun starts the adapter (feature
+// debug, debug-resolve).
 package main
 
 import (
@@ -25,6 +26,8 @@ func (d *debug) Run(ext *rhunext.Ext, command string, doc rhunext.Doc) {
 		ext.Term("go install github.com/go-delve/delve/cmd/dlv@latest")
 	case "debug.install_debugpy":
 		ext.Term(d.python("") + " -m pip install debugpy")
+	case "debug.install_js_debug":
+		ext.Term(jsDebugInstall)
 	}
 }
 
@@ -37,8 +40,47 @@ func (d *debug) ResolveDebug(ext *rhunext.Ext, req rhunext.DebugResolveRequest) 
 		return d.resolveGo(ext, req)
 	case "python":
 		return d.resolvePython(req)
+	case "node":
+		return d.resolveNode(req)
 	}
 	return nil, nil
+}
+
+// jsDebugInstall fetches js-debug's DAP server where extension.ini's node and pwa-node start it
+const jsDebugInstall = "mkdir -p ~/.local/share/rhun-js-debug && curl -fsSL https://github.com/microsoft/vscode-js-debug/releases/download/v1.140.1/js-debug-dap-v1.140.1.tar.gz | tar xz -C ~/.local/share/rhun-js-debug"
+
+// resolveNode: js-debug's own type (pwa-node), the open file when there is no program, the project as
+// the folder; a TypeScript file runs through the project's tsx (or ts-node) when it has one; the
+// sources' maps and skipping Node's internals as VS Code does
+func (d *debug) resolveNode(req rhunext.DebugResolveRequest) (rhunext.DebugConfig, error) {
+	c := append(rhunext.DebugConfig(nil), req.Config...)
+	c.Set("type", rhunext.DebugStr("pwa-node"))
+	if req.Request == "launch" && c.String("program") == "" && c.String("runtimeExecutable") == "" {
+		if req.Path == "" {
+			return nil, errors.New("no program: open a JavaScript or TypeScript file or set program in launch.ini")
+		}
+		c.Set("program", rhunext.DebugStr(wire(req.Path)))
+	}
+	if c.String("cwd") == "" && d.project != "" {
+		c.Set("cwd", rhunext.DebugStr(d.project))
+	}
+	program := c.String("program")
+	if c.String("runtimeExecutable") == "" && (strings.HasSuffix(program, ".ts") || strings.HasSuffix(program, ".tsx") || strings.HasSuffix(program, ".mts")) {
+		for _, runner := range []string{"tsx", "ts-node"} {
+			bin := filepath.Join(d.project, "node_modules", ".bin", runner)
+			if _, err := os.Stat(bin); err == nil {
+				c.Set("runtimeExecutable", rhunext.DebugStr(wire(bin)))
+				break
+			}
+		}
+	}
+	if _, ok := c.Get("skipFiles"); !ok {
+		c.SetList("skipFiles", []string{"<node_internals>/**"})
+	}
+	if _, ok := c.Get("sourceMaps"); !ok {
+		c.Set("sourceMaps", rhunext.DebugBoolean(true))
+	}
+	return c, nil
 }
 
 // resolveGo: the active file's package when there is no program, test mode for a _test.go file,
@@ -61,8 +103,15 @@ func (d *debug) resolveGo(ext *rhunext.Ext, req rhunext.DebugResolveRequest) (rh
 	if strings.HasSuffix(program, ".go") {
 		dir = filepath.Dir(program)
 	}
-	if req.Request == "launch" && !d.inModule(dir) {
-		return nil, errors.New("no Go module (go.mod) in " + wire(dir) + " or above it")
+	if req.Request == "launch" {
+		mod := d.moduleDir(dir)
+		if mod == "" {
+			return nil, errors.New("no Go module (go.mod) in " + wire(dir) + " or above it")
+		}
+		// Delve builds in its own folder (the project's): a module below the project builds from it
+		if c.String("dlvCwd") == "" {
+			c.Set("dlvCwd", rhunext.DebugStr(wire(mod)))
+		}
 	}
 	if c.String("mode") == "" {
 		mode := "debug"
@@ -111,9 +160,10 @@ func testAt(text string, line int) string {
 	return ""
 }
 
-// inModule: a go.mod in dir or a folder above it, up to the project's root (both cleaned: rhun's
-// C:/w/app is C:\w\app like the folders filepath.Dir gives on Windows)
-func (d *debug) inModule(dir string) bool {
+// moduleDir: the folder of the go.mod in dir or a folder above it ("" without one), up to the
+// project's root (both cleaned: rhun's C:/w/app is C:\w\app like the folders filepath.Dir gives
+// on Windows)
+func (d *debug) moduleDir(dir string) string {
 	dir = filepath.Clean(dir)
 	project := ""
 	if d.project != "" {
@@ -121,11 +171,11 @@ func (d *debug) inModule(dir string) bool {
 	}
 	for {
 		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return true
+			return dir
 		}
 		up := filepath.Dir(dir)
 		if up == dir || (project != "" && !strings.HasPrefix(up, project)) {
-			return false
+			return ""
 		}
 		dir = up
 	}

@@ -1,7 +1,7 @@
 # debug
 
-Debuggers for [rhun](https://rhun.app): Go with Delve, Python with debugpy, and C and C++ with
-lldb-dap. rhun speaks the Debug Adapter Protocol to the adapters itself; this extension declares
+Debuggers for [rhun](https://rhun.app): Go with Delve, Python with debugpy, JavaScript and
+TypeScript with js-debug, and C and C++ with lldb-dap. rhun speaks the Debug Adapter Protocol to the adapters itself; this extension declares
 them (`[debugger.TYPE]` in extension.ini) and prepares launches (feature `debug`, debug-resolve):
 
 - **Go**: without `program`, the active file's package; `mode = test` for a `_test.go` file;
@@ -11,6 +11,11 @@ them (`[debugger.TYPE]` in extension.ini) and prepares launches (feature `debug`
 - **Python**: the project's `.venv` or `venv` interpreter when `python` is not set (debugpy must be
   installed there: **Debug: Install debugpy**), and the program in a terminal tab by default
   (`console = integratedTerminal`) so it can read input.
+- **JavaScript and TypeScript** (`type = node`): Microsoft's js-debug as a DAP server, in
+  `~/.local/share/rhun-js-debug` (**Debug: Install js-debug**). The extension resolves `node` to
+  js-debug's own `pwa-node`, which runs the program in a child session; without `program` the open
+  file, the project as the folder, a `.ts` file through the project's `tsx` or `ts-node`, Node's
+  internals skipped.
 - **C and C++**: lldb-dap (`xcrun lldb-dap` on macOS); build with `-g -O0` first, for example with
   `before = build`.
 
