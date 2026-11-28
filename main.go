@@ -112,6 +112,13 @@ func (d *debug) resolveGo(ext *rhunext.Ext, req rhunext.DebugResolveRequest) (rh
 		if c.String("dlvCwd") == "" {
 			c.Set("dlvCwd", rhunext.DebugStr(wire(mod)))
 		}
+		// a package to build: a folder without Go files (${fileDir} with launch.ini open, say) is
+		// refused here with what to do, not by Delve's build error
+		if m := c.String("mode"); (m == "" || m == "debug" || m == "test") && !strings.HasSuffix(program, ".go") {
+			if files, _ := filepath.Glob(filepath.Join(filepath.FromSlash(dir), "*.go")); len(files) == 0 {
+				return nil, errors.New("no Go files in " + wire(dir) + ": open a Go file of the package to debug, or set program in launch.ini")
+			}
+		}
 	}
 	if c.String("mode") == "" {
 		mode := "debug"
